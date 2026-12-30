@@ -1,6 +1,6 @@
 // Paste your Supabase project URL and anon key here, or configure them via the hosted setup later.
-const SUPABASE_URL = 'YOUR_SUPABASE_URL';
-const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY';
+const SUPABASE_URL = 'https://iozhypfngnymknabcbjm.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_7HqOxqOaq4dBVj5RpNnAVw_D_pkr8xn';
 const $ = id => document.getElementById(id);
 let sb=null, session=null, signup=false, activeChat=null, mode='chat', chats=[];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
