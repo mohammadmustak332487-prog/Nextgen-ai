@@ -1,3 +1,4 @@
+
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
@@ -6,12 +7,32 @@ import rateLimit from 'express-rate-limit';
 import { createClient } from '@supabase/supabase-js';
 
 const app = express();
+
 app.set('trust proxy', 1);
-app.use(helmet({ contentSecurityPolicy: false }));
-app.use(cors({ origin: process.env.APP_ORIGIN ? process.env.APP_ORIGIN.split(',').map(x=>x.trim()) : true }));
+
+app.use(helmet({
+  contentSecurityPolicy: false
+}));
+
+app.use(cors({
+  origin: process.env.APP_ORIGIN
+    ? process.env.APP_ORIGIN.split(',').map(x => x.trim())
+    : true
+}));
+
 app.use(express.json({ limit: '12mb' }));
 app.use(express.static('public'));
-app.use('/api/', rateLimit({ windowMs: 60_000, limit: 40, standardHeaders: true, legacyHeaders: false }));
+
+app.use('/api/', rateLimit({
+  windowMs: 60_000,
+  limit: 40,
+  standardHeaders: true,
+  legacyHeaders: false
+}));
+
+// ===============================
+// CONFIGURATION
+// ===============================
 
 const required = [
   'SUPABASE_URL',
@@ -19,14 +40,30 @@ const required = [
   'SUPABASE_SERVICE_ROLE_KEY',
   'GEMINI_API_KEY'
 ];
-const missing = required.filter(k => !process.env[k]);
-const admin = process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
-  ? createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession:false } })
-  : null;
+
+const missing = required.filter(
+  key => !process.env[key]?.trim()
+);
+
+const admin =
+  process.env.SUPABASE_URL &&
+  process.env.SUPABASE_SERVICE_ROLE_KEY
+    ? createClient(
+        process.env.SUPABASE_URL,
+        process.env.SUPABASE_SERVICE_ROLE_KEY,
+        { auth: { persistSession: false } }
+      )
+    : null;
+
+// ===============================
+// SUPABASE CLIENT
+// ===============================
 
 function userClient(token) {
-  if (!process.env.SUPABASE_URL ||
-      !process.env.SUPABASE_ANON_KEY) {
+  if (
+    !process.env.SUPABASE_URL ||
+    !process.env.SUPABASE_ANON_KEY
+  ) {
     throw new Error('Supabase configuration missing.');
   }
 
@@ -47,83 +84,465 @@ function userClient(token) {
     }
   );
 }
-async function auth(req,res,next) {
+
+// ===============================
+// AUTHENTICATION
+// ===============================
+
+async function auth(req, res, next) {
   try {
-    const token = (req.headers.authorization || '').replace(/^Bearer\s+/i,'');
-    if (!token) return res.status(401).json({ error:'Please sign in first.' });
+    const token = (
+      req.headers.authorization || ''
+    ).replace(/^Bearer\s+/i, '');
+
+    if (!token) {
+      return res.status(401).json({
+        error: 'Please sign in first.'
+      });
+    }
+
     const sb = userClient(token);
-    const { data, error } = await sb.auth.getUser(token);
-    if (error || !data?.user) return res.status(401).json({ error:'Session expired. Please sign in again.' });
-    req.user = data.user; req.sb = sb; next();
-  } catch { res.status(401).json({ error:'Authentication failed.' }); }
+
+    const { data, error } =
+      await sb.auth.getUser(token);
+
+    if (error || !data?.user) {
+      return res.status(401).json({
+        error: 'Session expired. Please sign in again.'
+      });
+    }
+
+    req.user = data.user;
+    req.sb = sb;
+
+    next();
+
+  } catch (error) {
+    console.error('Authentication error:', error);
+
+    res.status(401).json({
+      error: 'Authentication failed.'
+    });
+  }
 }
+
+// ===============================
+// CONFIG CHECK
+// ===============================
+
 function ensureConfig(res) {
-  if (missing.length) { res.status(503).json({ error:`Server setup incomplete: ${missing.join(', ')}` }); return false; }
+  if (missing.length) {
+    res.status(503).json({
+      error: `Server setup incomplete: ${missing.join(', ')}`
+    });
+
+    return false;
+  }
+
   return true;
 }
-app.get('/api/health', (_req,res)=>res.json({ok:true,app:'NextGen AI',configured:missing.length===0,missing}));
-app.get('/api/me', auth, (req,res)=>res.json({id:req.user.id,email:req.user.email}));
 
-app.get('/api/chats', auth, async (req,res)=>{
-  const {data,error}=await req.sb.from('conversations').select('id,title,created_at,updated_at').eq('user_id',req.user.id).order('updated_at',{ascending:false}).limit(100);
-  if(error) return res.status(400).json({error:error.message}); res.json({chats:data});
-});
-app.post('/api/chats', auth, async (req,res)=>{
-  const title=String(req.body.title||'New chat').slice(0,80);
-  const {data,error}=await req.sb.from('conversations').insert({user_id:req.user.id,title}).select().single();
-  if(error) return res.status(400).json({error:error.message}); res.json({chat:data});
-});
-app.get('/api/chats/:id/messages', auth, async (req,res)=>{
-  const {data,error}=await req.sb.from('messages').select('id,role,content,image_url,created_at').eq('conversation_id',req.params.id).eq('user_id',req.user.id).order('created_at');
-  if(error) return res.status(400).json({error:error.message}); res.json({messages:data});
-});
-app.delete('/api/chats/:id', auth, async (req,res)=>{
-  const {error}=await req.sb.from('conversations').delete().eq('id',req.params.id).eq('user_id',req.user.id);
-  if(error) return res.status(400).json({error:error.message}); res.json({ok:true});
-});
-app.patch('/api/chats/:id', auth, async (req,res)=>{
-  const title=String(req.body.title||'New chat').slice(0,80);
-  const {error}=await req.sb.from('conversations').update({title,updated_at:new Date().toISOString()}).eq('id',req.params.id).eq('user_id',req.user.id);
-  if(error) return res.status(400).json({error:error.message}); res.json({ok:true});
+// ===============================
+// GEMINI API HELPER
+// ===============================
+
+async function geminiRequest(model, body) {
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error('GEMINI_API_KEY is missing.');
+  }
+
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    {
+      method: 'POST',
+
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': process.env.GEMINI_API_KEY
+      },
+
+      body: JSON.stringify(body),
+
+      signal: AbortSignal.timeout(90000)
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.error?.message ||
+      `Gemini API error ${response.status}`
+    );
+  }
+
+  return data;
+}
+
+// ===============================
+// HEALTH CHECK
+// ===============================
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    app: 'NextGen AI',
+    provider: 'Google Gemini',
+    configured: missing.length === 0,
+    missing
+  });
 });
 
-app.post('/api/chat', auth, async (req,res)=>{
-  if(!ensureConfig(res)) return;
-  const {conversationId,message}=req.body;
-  const prompt=String(message||'').trim();
-  if(!conversationId || !prompt || prompt.length>20000) return res.status(400).json({error:'A valid chat and message (under 20,000 characters) are required.'});
-  const {data:chat,error:chatErr}=await req.sb.from('conversations').select('id').eq('id',conversationId).eq('user_id',req.user.id).single();
-  if(chatErr || !chat) return res.status(404).json({error:'Chat not found.'});
-  const {error:saveErr}=await req.sb.from('messages').insert({conversation_id:conversationId,user_id:req.user.id,role:'user',content:prompt});
-  if(saveErr) return res.status(400).json({error:saveErr.message});
-  const {data:history}=await req.sb.from('messages').select('role,content').eq('conversation_id',conversationId).eq('user_id',req.user.id).order('created_at',{ascending:true}).limit(30);
+// ===============================
+// CURRENT USER
+// ===============================
+
+app.get('/api/me', auth, (req, res) => {
+  res.json({
+    id: req.user.id,
+    email: req.user.email
+  });
+});
+
+// ===============================
+// GET ALL CHATS
+// ===============================
+
+app.get('/api/chats', auth, async (req, res) => {
   try {
-    const response=await fetch('https://api.openai.com/v1/chat/completions',{
-      method:'POST',headers:{Authorization:`Bearer ${process.env.OPENAI_API_KEY}`,'Content-Type':'application/json'},
-      body:JSON.stringify({model:process.env.OPENAI_CHAT_MODEL||'gpt-4o-mini',messages:[{role:'system',content:'You are NextGen AI, a helpful, accurate assistant. Respond in the language used by the user. For code, provide clear explanations and fenced code blocks.'},...(history||[])]})
+    const { data, error } = await req.sb
+      .from('conversations')
+      .select('id,title,created_at,updated_at')
+      .eq('user_id', req.user.id)
+      .order('updated_at', { ascending: false })
+      .limit(100);
+
+    if (error) throw error;
+
+    res.json({ chats: data || [] });
+
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ===============================
+// CREATE CHAT
+// ===============================
+
+app.post('/api/chats', auth, async (req, res) => {
+  try {
+    const title = String(
+      req.body.title || 'New chat'
+    ).slice(0, 80);
+
+    const { data, error } = await req.sb
+      .from('conversations')
+      .insert({
+        user_id: req.user.id,
+        title
+      })
+      .select()
+      .single();
+
+    if (error) throw error;
+
+    res.json({ chat: data });
+
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ===============================
+// GET CHAT MESSAGES
+// ===============================
+
+app.get('/api/chats/:id/messages', auth, async (req, res) => {
+  try {
+    const { data, error } = await req.sb
+      .from('messages')
+      .select('id,role,content,image_url,created_at')
+      .eq('conversation_id', req.params.id)
+      .eq('user_id', req.user.id)
+      .order('created_at');
+
+    if (error) throw error;
+
+    res.json({ messages: data || [] });
+
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ===============================
+// DELETE CHAT
+// ===============================
+
+app.delete('/api/chats/:id', auth, async (req, res) => {
+  try {
+    const { error } = await req.sb
+      .from('conversations')
+      .delete()
+      .eq('id', req.params.id)
+      .eq('user_id', req.user.id);
+
+    if (error) throw error;
+
+    res.json({ ok: true });
+
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ===============================
+// UPDATE CHAT TITLE
+// ===============================
+
+app.patch('/api/chats/:id', auth, async (req, res) => {
+  try {
+    const title = String(
+      req.body.title || 'New chat'
+    ).slice(0, 80);
+
+    const { error } = await req.sb
+      .from('conversations')
+      .update({
+        title,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', req.params.id)
+      .eq('user_id', req.user.id);
+
+    if (error) throw error;
+
+    res.json({ ok: true });
+
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ===============================
+// GEMINI CHAT
+// ===============================
+
+app.post('/api/chat', auth, async (req, res) => {
+  if (!ensureConfig(res)) return;
+
+  const { conversationId, message } = req.body;
+
+  const prompt = String(message || '').trim();
+
+  if (
+    !conversationId ||
+    !prompt ||
+    prompt.length > 20000
+  ) {
+    return res.status(400).json({
+      error: 'A valid chat and message are required.'
     });
-    const result=await response.json();
-    if(!response.ok) throw new Error(result.error?.message||`AI provider error ${response.status}`);
-    const answer=result.choices?.[0]?.message?.content||'I could not generate a response.';
-    const {error}=await req.sb.from('messages').insert({conversation_id:conversationId,user_id:req.user.id,role:'assistant',content:answer});
-    if(error) throw error;
-    await req.sb.from('conversations').update({updated_at:new Date().toISOString()}).eq('id',conversationId);
-    res.json({answer});
-  } catch(e) { res.status(502).json({error:e.message||'AI request failed.'}); }
-});
+  }
 
-app.post('/api/image', auth, async (req,res)=>{
-  if(!ensureConfig(res)) return;
-  const prompt=String(req.body.prompt||'').trim();
-  if(!prompt || prompt.length>4000) return res.status(400).json({error:'Enter an image prompt (under 4,000 characters).'});
   try {
-    const r=await fetch('https://api.openai.com/v1/images/generations',{method:'POST',headers:{Authorization:`Bearer ${process.env.OPENAI_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({model:process.env.OPENAI_IMAGE_MODEL||'gpt-image-1',prompt,size:'1024x1024'})});
-    const data=await r.json();
-    if(!r.ok) throw new Error(data.error?.message||`Image API error ${r.status}`);
-    res.json({image:data.data?.[0]?.url|| (data.data?.[0]?.b64_json ? `data:image/png;base64,${data.data[0].b64_json}` : null)});
-  } catch(e) { res.status(502).json({error:e.message||'Image generation failed.'}); }
+    const { data: chat, error: chatErr } =
+      await req.sb
+        .from('conversations')
+        .select('id')
+        .eq('id', conversationId)
+        .eq('user_id', req.user.id)
+        .single();
+
+    if (chatErr || !chat) {
+      return res.status(404).json({
+        error: 'Chat not found.'
+      });
+    }
+
+    const { error: saveErr } =
+      await req.sb.from('messages').insert({
+        conversation_id: conversationId,
+        user_id: req.user.id,
+        role: 'user',
+        content: prompt
+      });
+
+    if (saveErr) throw saveErr;
+
+    const { data: history, error: historyErr } =
+      await req.sb
+        .from('messages')
+        .select('role,content')
+        .eq('conversation_id', conversationId)
+        .eq('user_id', req.user.id)
+        .order('created_at', { ascending: true })
+        .limit(30);
+
+    if (historyErr) throw historyErr;
+
+    const contents = (history || []).map(item => ({
+      role: item.role === 'assistant'
+        ? 'model'
+        : 'user',
+
+      parts: [{
+        text: item.content
+      }]
+    }));
+
+    const model =
+      process.env.GEMINI_CHAT_MODEL ||
+      'gemini-2.5-flash';
+
+    const result = await geminiRequest(model, {
+      systemInstruction: {
+        parts: [{
+          text:
+            'You are NextGen AI, a helpful and accurate AI assistant. ' +
+            'Reply in the same language as the user. ' +
+            'Help with education, coding, explanations and general questions. ' +
+            'Provide clear code examples when requested.'
+        }]
+      },
+
+      contents,
+
+      generationConfig: {
+        temperature: 0.7,
+        maxOutputTokens: 4096
+      }
+    });
+
+    const answer = (
+      result.candidates?.[0]?.content?.parts || []
+    )
+      .filter(part => part.text)
+      .map(part => part.text)
+      .join('\n')
+      .trim();
+
+    if (!answer) {
+      throw new Error(
+        result.promptFeedback?.blockReason
+          ? 'Request blocked by Gemini safety settings.'
+          : 'Gemini returned an empty response.'
+      );
+    }
+
+    const { error: messageError } =
+      await req.sb.from('messages').insert({
+        conversation_id: conversationId,
+        user_id: req.user.id,
+        role: 'assistant',
+        content: answer
+      });
+
+    if (messageError) throw messageError;
+
+    await req.sb
+      .from('conversations')
+      .update({
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', conversationId);
+
+    res.json({ answer });
+
+  } catch (error) {
+    console.error('Gemini chat error:', error);
+
+    res.status(502).json({
+      error: error.message || 'Gemini request failed.'
+    });
+  }
 });
 
-app.get('*',(_req,res)=>res.sendFile(process.cwd()+'/public/index.html'));
-const port=process.env.PORT||10000;
-app.listen(port,()=>console.log(`NextGen AI running on ${port}`));
+// ===============================
+// GEMINI IMAGE GENERATION
+// ===============================
+
+app.post('/api/image', auth, async (req, res) => {
+  if (!ensureConfig(res)) return;
+
+  const prompt = String(
+    req.body.prompt || ''
+  ).trim();
+
+  if (!prompt || prompt.length > 4000) {
+    return res.status(400).json({
+      error: 'Enter a valid image prompt.'
+    });
+  }
+
+  try {
+    const model =
+      process.env.GEMINI_IMAGE_MODEL ||
+      'gemini-2.5-flash-image';
+
+    const result = await geminiRequest(model, {
+      contents: [{
+        role: 'user',
+
+        parts: [{
+          text: prompt
+        }]
+      }],
+
+      generationConfig: {
+        responseModalities: ['TEXT', 'IMAGE']
+      }
+    });
+
+    const parts =
+      result.candidates?.[0]?.content?.parts || [];
+
+    const imagePart = parts.find(
+      part => part.inlineData?.data
+    );
+
+    if (!imagePart) {
+      throw new Error(
+        'Gemini did not return an image. Check model access and API limits.'
+      );
+    }
+
+    const mime =
+      imagePart.inlineData.mimeType || 'image/png';
+
+    res.json({
+      image:
+        `data:${mime};base64,${imagePart.inlineData.data}`
+    });
+
+  } catch (error) {
+    console.error('Gemini image error:', error);
+
+    res.status(502).json({
+      error: error.message || 'Image generation failed.'
+    });
+  }
+});
+
+// ===============================
+// FRONTEND FALLBACK
+// ===============================
+
+app.get('*', (_req, res) => {
+  res.sendFile(
+    process.cwd() + '/public/index.html'
+  );
+});
+
+// ===============================
+// START SERVER
+// ===============================
+
+const port = process.env.PORT || 10000;
+
+app.listen(port, () => {
+  console.log(
+    `NextGen AI running on port ${port}`
+  );
+});
