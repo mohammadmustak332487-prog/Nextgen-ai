@@ -1,14 +1,16 @@
 
-
 {
   "name": "nextgen-ai",
   "version": "1.0.0",
-  "license": "MIT",
+  "description": "NextGen AI Chatbot",
+  "license": "UNLICENSED",
   "type": "module",
   "scripts": {
     "start": "node server.js"
-  }
-}
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.0",
     "cors": "^2.8.5",
