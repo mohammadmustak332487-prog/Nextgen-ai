@@ -454,15 +454,22 @@ app.post('/api/chat', auth, async (req, res) => {
       'gemini-2.5-flash';
 
     const result = await geminiRequest(model, {
-      systemInstruction: {
-        parts: [{
-          text:
-            'You are NextGen AI, a helpful and accurate AI assistant. ' +
-            'Reply in the same language as the user. ' +
-            'Help with education, coding, explanations and general questions. ' +
-            'Provide clear code examples when requested.'
-        }]
-      },
+  systemInstruction: {
+    parts: [{
+      text:
+        'You are NextGen AI, a helpful and accurate AI assistant. ' +
+        'Reply in the same language as the user. ' +
+        'Help with education, coding, explanations and general questions. ' +
+        'Provide clear code examples when requested.'
+    }]
+  },
+
+  // Tumhara existing contents, generationConfig,
+  // aur baaki body properties yahan same rahenge.
+}, [
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash'
+]);
 
       contents,
 
