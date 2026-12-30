@@ -485,6 +485,106 @@ app.post('/api/chat', auth, async (req, res) => {
       .filter(part => part.text)
       .map(part => part.text)
       .join('\n')
+
+ // ===============================
+ // GEMINI CHAT
+ // ===============================
+
+app.post('/api/chat', auth, async (req, res) => {
+  if (!ensureConfig(res)) return;
+
+  const { conversationId, message } = req.body;
+  const prompt = String(message || '').trim();
+
+  if (!conversationId || !prompt || prompt.length > 20000) {
+    return res.status(400).json({
+      error: 'A valid chat and message are required.'
+    });
+  }
+
+  try {
+    const { data: chat, error: chatErr } = await req.sb
+      .from('conversations')
+      .select('id')
+      .eq('id', conversationId)
+      .eq('user_id', req.user.id)
+      .single();
+
+    if (chatErr || !chat) {
+      return res.status(404).json({
+        error: 'Chat not found.'
+      });
+    }
+
+    const { error: saveErr } = await req.sb
+      .from('messages')
+      .insert({
+        conversation_id: conversationId,
+        user_id: req.user.id,
+        role: 'user',
+        content: prompt
+      });
+
+    if (saveErr) throw saveErr;
+
+    const { data: history, error: historyErr } = await req.sb
+      .from('messages')
+      .select('role,content')
+      .eq('conversation_id', conversationId)
+      .eq('user_id', req.user.id)
+      .order('created_at', { ascending: true })
+      .limit(30);
+
+    if (historyErr) throw historyErr;
+
+    const contents = (history || []).map(item => ({
+      role: item.role === 'assistant' ? 'model' : 'user',
+      parts: [{
+        text: item.content
+      }]
+    }));
+
+    const model =
+      process.env.GEMINI_CHAT_MODEL ||
+      'gemini-2.5-flash';
+
+    const fallbackModels = (
+      process.env.GEMINI_CHAT_FALLBACK_MODELS ||
+      'gemini-2.5-flash-lite,gemini-2.5-flash'
+    )
+      .split(',')
+      .map(m => m.trim())
+      .filter(Boolean);
+
+    const result = await geminiRequest(
+      model,
+      {
+        systemInstruction: {
+          parts: [{
+            text:
+              'You are NextGen AI, a helpful and accurate AI assistant. ' +
+              'Reply in the same language as the user. ' +
+              'Help with education, coding, explanations and general questions. ' +
+              'Provide clear code examples when requested.'
+          }]
+        },
+
+        contents,
+
+        generationConfig: {
+          temperature: 0.7,
+          maxOutputTokens: 4096
+        }
+      },
+      fallbackModels
+    );
+
+    const answer = (
+      result.candidates?.[0]?.content?.parts || []
+    )
+      .filter(part => part.text)
+      .map(part => part.text)
+      .join('\n')
       .trim();
 
     if (!answer) {
@@ -495,8 +595,9 @@ app.post('/api/chat', auth, async (req, res) => {
       );
     }
 
-    const { error: messageError } =
-      await req.sb.from('messages').insert({
+    const { error: messageError } = await req.sb
+      .from('messages')
+      .insert({
         conversation_id: conversationId,
         user_id: req.user.id,
         role: 'assistant',
@@ -522,6 +623,7 @@ app.post('/api/chat', auth, async (req, res) => {
     });
   }
 });
+
 
 // ===============================
 // GEMINI IMAGE GENERATION
