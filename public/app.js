@@ -62,22 +62,70 @@ function appScreen() {
   loadChats();
 }
 
-async function api(path, opts = {}) {
-  if (!session?.access_token) throw new Error('Please sign in again.');
-  const headers = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${session.access_token}`,
-    ...(opts.headers || {})
-  };
-  const response = await fetch('/api' + path, { ...opts, headers });
-  let data;
-  try {
-    data = await response.json();
-  } catch {
-    throw new Error(`Server returned an invalid response (${response.status}).`);
+async function api(path, options = {}) {
+  if (!sb) {
+    throw new Error("Supabase is not initialized. Please reload.");
   }
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
-  return data;
+
+  let { data, error } = await sb.auth.getSession();
+
+  if (error) throw error;
+
+  let currentSession = data.session;
+
+  if (!currentSession) {
+    const refreshed = await sb.auth.refreshSession();
+
+    if (refreshed.error || !refreshed.data.session) {
+      await sb.auth.signOut();
+      session = null;
+      authScreen();
+      throw new Error("Session expired. Please sign in again.");
+    }
+
+    currentSession = refreshed.data.session;
+  }
+
+  session = currentSession;
+
+  const makeRequest = async token => {
+    const headers = new Headers(options.headers || {});
+    headers.set("Authorization", `Bearer ${token}`);
+
+    if (options.body && !(options.body instanceof FormData)) {
+      headers.set("Content-Type", "application/json");
+    }
+
+    return fetch(`/api${path}`, {
+      ...options,
+      headers
+    });
+  };
+
+  let response = await makeRequest(currentSession.access_token);
+
+  // If token expired, refresh and retry once.
+  if (response.status === 401) {
+    const refreshed = await sb.auth.refreshSession();
+
+    if (refreshed.error || !refreshed.data.session) {
+      await sb.auth.signOut();
+      session = null;
+      authScreen();
+      throw new Error("Session expired. Please sign in again.");
+    }
+
+    session = refreshed.data.session;
+    response = await makeRequest(session.access_token);
+  }
+
+  const result = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    throw new Error(result.error || result.message || "Request failed");
+  }
+
+  return result;
 }
 
 async function loadChats() {
