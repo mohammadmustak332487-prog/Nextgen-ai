@@ -142,42 +142,99 @@ function ensureConfig(res) {
   return true;
 }
 
+
 // ===============================
-// GEMINI API HELPER
+// GEMINI API HELPER WITH RETRY + FALLBACK
 // ===============================
 
-async function geminiRequest(model, body) {
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function geminiRequest(model, body, fallbackModels = []) {
   if (!process.env.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY is missing.');
   }
 
-  const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-    {
-      method: 'POST',
+  // Remove duplicates and empty model names
+  const models = [...new Set(
+    [model, ...fallbackModels].filter(Boolean)
+  )];
 
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': process.env.GEMINI_API_KEY
-      },
+  const retryableStatuses = [429, 500, 502, 503, 504];
+  let lastError;
 
-      body: JSON.stringify(body),
+  for (const currentModel of models) {
+    // Maximum 3 attempts per model
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        console.log(
+          `Gemini request: ${currentModel}, attempt ${attempt}/3`
+        );
 
-      signal: AbortSignal.timeout(90000)
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(currentModel)}:generateContent`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': process.env.GEMINI_API_KEY
+            },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(90000)
+          }
+        );
+
+        const raw = await response.text();
+
+        let data;
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          data = {};
+        }
+
+        if (response.ok) {
+          console.log(`Gemini success: ${currentModel}`);
+          return data;
+        }
+
+        const errorMessage =
+          data.error?.message ||
+          `Gemini API error ${response.status}`;
+
+        lastError = new Error(
+          `${currentModel}: ${errorMessage}`
+        );
+
+        if (!retryableStatuses.includes(response.status)) {
+          break;
+        }
+
+        console.warn(
+          `Gemini temporary error ${response.status}: ${currentModel}`
+        );
+
+      } catch (error) {
+        lastError = error;
+
+        console.warn(
+          `Gemini request failed: ${currentModel}: ${error.message}`
+        );
+      }
+
+      if (attempt < 3) {
+        const delay = Math.min(1000 * (2 ** (attempt - 1)), 8000);
+        await sleep(delay);
+      }
     }
-  );
 
-  const data = await response.json();
-
-  if (!response.ok) {
-    throw new Error(
-      data.error?.message ||
-      `Gemini API error ${response.status}`
-    );
+    console.warn(`Trying next Gemini model after: ${currentModel}`);
   }
 
-  return data;
+  throw new Error(
+    `All Gemini models failed. ${lastError?.message || 'Unknown error'}`
+  );
 }
+
 
 // ===============================
 // HEALTH CHECK
